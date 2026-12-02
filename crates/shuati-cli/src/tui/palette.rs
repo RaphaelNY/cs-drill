@@ -156,7 +156,9 @@ impl Palette {
             Span::styled("█", theme::muted()),
         ]));
         let row_width = usize::from(inner.width).max(12);
-        for (index, spec) in self.matches.iter().take(VISIBLE).enumerate() {
+        // 窗口跟着选中项滚动：选中项永远在可见的 8 行里，光标不会掉出面板。
+        let start = self.selected.saturating_sub(VISIBLE - 1);
+        for (index, spec) in self.matches.iter().enumerate().skip(start).take(VISIBLE) {
             let selected = index == self.selected;
             let style = if selected {
                 theme::cursor_row()

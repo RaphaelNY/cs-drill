@@ -47,10 +47,10 @@ pub const CATALOG: &[CommandSpec] = &[
     spec("sync", "sync status", "跨设备同步状态（只读）", true),
     spec("wrong", "wrong", "错题本：按 w 打开表格屏", false),
     spec("practice", "practice", "开练（回车进答题屏）", false),
-    spec("review", "review", "到期复习（S3 接进全屏）", false),
-    spec("random", "random", "无限随机（S3 接进全屏）", false),
-    spec("paper", "paper", "开卷（S3 接进全屏）", false),
-    spec("resume", "resume", "断点续刷（S3 接进全屏）", false),
+    spec("review", "review", "到期复习（四档反馈 a/h/g/e）", false),
+    spec("random", "random", "无限刷题（含图题默认跳过，-i 纳入）", false),
+    spec("paper", "paper", "开卷（序号用 p 查）", false),
+    spec("resume", "resume", "续最近一条套卷", false),
     spec("login", "login", "登录（回行内模式执行）", false),
 ];
 

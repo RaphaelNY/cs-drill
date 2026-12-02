@@ -406,6 +406,7 @@ async fn handle_key(
         KeyCode::Char('q') | KeyCode::Esc => return Ok(Step::Quit),
         KeyCode::Char('?') => app.home.toggle_help(),
         KeyCode::Char(':') => app.overlay = Some(Overlay::Palette(Palette::new())),
+        KeyCode::Char('R') => start_random(terminal, app, db, cfg, &[]).await?,
         KeyCode::Char('p') => open_table(terminal, app, db, Kind::Papers).await?,
         KeyCode::Char('n') => open_table(terminal, app, db, Kind::Notes).await?,
         KeyCode::Char('w') => open_table(terminal, app, db, Kind::Wrong).await?,
