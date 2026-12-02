@@ -1,0 +1,74 @@
+name: release
+
+# 推 v* 标签时构建多平台二进制并上传到对应的 GitHub Release；
+# 也可以在 Actions 页面手动触发，把产物补到已有标签上。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要上传产物的已有标签，例如 v1.0.0"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: 安装编译 target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: 构建 CLI
+        run: cargo build --release -p shuati-cli --locked --target ${{ matrix.target }}
+
+      - name: 打包
+        shell: bash
+        run: |
+          set -eu
+          TAG="${{ inputs.tag || github.ref_name }}"
+          BIN="shuati"
+          case "${{ matrix.target }}" in
+            *windows*) BIN="shuati.exe" ;;
+          esac
+          NAME="shuati-${TAG}-${{ matrix.target }}"
+          mkdir -p "dist/$NAME"
+          cp "target/${{ matrix.target }}/release/$BIN" "dist/$NAME/"
+          cp README.md LICENSE "dist/$NAME/"
+          ( cd dist && tar -czf "$NAME.tar.gz" "$NAME" )
+          echo "ARCHIVE=dist/$NAME.tar.gz" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: 上传到 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" "$ARCHIVE" --clobber
