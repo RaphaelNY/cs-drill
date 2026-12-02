@@ -79,6 +79,7 @@ jobs:
       - name: 上传到 Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -eu
