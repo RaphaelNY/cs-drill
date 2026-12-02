@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+data/
+*.log
+.DS_Store
+src-tauri/gen/
+.superpowers/
+.svelte-kit/
+build/
+import-report.md
+.env

@@ -1,0 +1,23 @@
+[package]
+name = "shuati-cli"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+shuati-core = { path = "../shuati-core" }
+surrealdb.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json = "1"
+anyhow = "1"
+chrono = "0.4"
+dotenvy = "0.15"
+hostname = "0.4"
+libc = "0.2"
+rand = "0.8"
+thiserror = "2"
+uuid = { version = "1", features = ["v7"] }
+
+[[bin]]
+name = "shuati"
+path = "src/main.rs"
