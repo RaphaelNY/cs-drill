@@ -624,42 +624,29 @@ fn join_parts(parts: Vec<(usize, Vec<Span<'static>>)>, width: u16) -> Line<'stat
     Line::from(spans)
 }
 
-fn trend_line(app: &Home, width: u16) -> Line<'static> {
+fn trend_line(app: &Home, _width: u16) -> Line<'static> {
     let days = &app.data.week_days;
     let max = days.iter().map(|day| day.count).max().unwrap_or(0);
     if max <= 0 {
         return Line::from(Span::styled("本周还没有答题记录", theme::muted()));
     }
-    let width = usize::from(width);
-    if width == 0 || days.is_empty() {
-        return Line::from("");
-    }
-    // 每天固定一格（格子宽度 = 整行 / 天数），格内高度按「该天 / 七日最大题量」画竖条。
-    // 这样单日作答只会占一格，不会把整行拉成一条通栏实心条。
-    let cell = (width / days.len()).max(1);
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut used = 0;
-    for day in days {
-        let room = width.saturating_sub(used);
-        if room == 0 {
-            break;
+    // 一天一个高度块：0 题给「·」，其余按当日 / 七日最大题量映射到 ▁▂▃▄▅▆▇█。
+    // 之前用「整行宽度按占比切格」，只有一天有数据时会变成一条悬空的横条，读不出趋势。
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(days.len() * 2);
+    for (index, day) in days.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw("  "));
         }
-        let slot = cell.min(room);
-        let filled = if day.count > 0 {
-            ((day.count as f64 / max as f64) * slot as f64)
-                .round()
-                .max(1.0) as usize
+        if day.count <= 0 {
+            spans.push(Span::styled("·", theme::muted()));
         } else {
-            0
-        };
-        let filled = filled.min(slot);
-        if filled > 0 {
-            spans.push(Span::styled("█".repeat(filled), theme::bar()));
+            let level = ((day.count as f64 / max as f64) * 7.0).round() as usize;
+            spans.push(Span::styled(
+                LEVELS[level.min(LEVELS.len() - 1)].to_string(),
+                theme::bar(),
+            ));
         }
-        if slot > filled {
-            spans.push(Span::raw(" ".repeat(slot - filled)));
-        }
-        used += slot;
     }
     Line::from(spans)
 }
