@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shuati · TUI mockup · 120×34</title>
+<style>
+/* ============================================================
+   shuati TUI mockup — a 120 × 34 character terminal.
+   columns are CSS grid with explicit templates; nothing relies on
+   CJK/Latin glyph ratios lining up by themselves.
+   palette (fixed):
+     bg #15161c  panel #1a1b22  border #2c2e3a  focus #bb9af7
+     fg #c9ccd6  dim #6b7080   title  #7dcfff  num   #e0af68
+     ok #9ece6a  bad #f7768e   key    #7aa2f7
+   ============================================================ */
+:root{
+  --bg:#15161c; --panel:#1a1b22; --border:#2c2e3a; --focus:#bb9af7;
+  --fg:#c9ccd6; --dim:#6b7080; --title:#7dcfff; --num:#e0af68;
+  --ok:#9ece6a; --bad:#f7768e; --key:#7aa2f7;
+  --fs:10px;        /* 1 cell = 1ch = 6.031px */
+  --row:14.5px;     /* one terminal row */
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);
+  color:var(--fg);
+  font-family:ui-monospace,"SF Mono",Menlo,monospace;
+  font-size:var(--fs);
+  line-height:var(--row);
+  font-variant-ligatures:none;
+  font-variant-numeric:tabular-nums;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+  padding:24px 0 40px;
+  display:flex; flex-direction:column; align-items:center; gap:32px;
+}
+/* overlay injected by the capture browser must never reach the shots */
+#ego-agent-cursor-overlay{display:none !important}
+
+/* ---------- terminal window: 120 columns × 34 rows ---------- */
+.screen{
+  width:120ch;
+  height:calc(34 * var(--row));
+  flex:none;
+  background:var(--panel);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:4px 7px;
+  display:flex; flex-direction:column;
+  overflow:hidden;
+  position:relative;
+}
+
+/* ---------- tokens ---------- */
+.num{color:var(--num)}
+.dim{color:var(--dim)}
+.ok{color:var(--ok)}
+.bad{color:var(--bad)}
+.cool{color:var(--title)}
+.fg{color:var(--fg)}
+.key{color:var(--key)}
+.b{font-weight:700}
+.sep{color:var(--dim)}
+
+/* ---------- title bar ---------- */
+.tb{
+  flex:none; height:var(--row);
+  display:flex; justify-content:space-between; align-items:baseline;
+  white-space:nowrap;
+}
+.tb .l{color:var(--title);font-weight:700}
+.tb .r{color:var(--dim)}
+.tb .step{margin-right:1ch}
+.tb .step .on{color:var(--title)}
+.tb .step .off{color:var(--dim)}
+
+/* ---------- header: 5-row key/value grid + 3×3 context keys ---------- */
+.hd{
+  flex:none; display:flex; justify-content:space-between; align-items:flex-start;
+  margin-top:6px;
+}
+.kv{
+  flex:none;
+  display:grid;
+  grid-template-columns:10ch 1fr;
+  column-gap:2ch;
+  grid-auto-rows:var(--row);
+  align-items:center;
+}
+.kv .k{color:var(--dim)}
+.kv .v{color:var(--fg)}
+.hints{
+  display:grid;
+  grid-template-columns:auto auto auto;
+  column-gap:3ch;
+  grid-auto-rows:var(--row);
+  align-items:center;
+}
+.hint{white-space:nowrap}
+.hint .key{display:inline-block;width:5ch;margin-right:1ch}
+
+/* ---------- body ---------- */
+.body{display:flex;align-items:stretch;gap:10px;margin-top:8px;flex:1;min-height:0}
+.col{display:flex;flex-direction:column;gap:9px;min-width:0;min-height:0}
+
+/* ---------- rounded frames (only frames separate sections) ---------- */
+.box{position:relative;border:1px solid var(--border);border-radius:6px;min-width:0;min-height:0}
+.box.focus{border-color:var(--focus)}
+.bt{
+  position:absolute; top:-7.5px; left:9px;
+  padding:0 4px; background:var(--panel);
+  color:var(--title); font-weight:700;
+  line-height:14px; white-space:nowrap;
+}
+
+/* ---------- home: module table ---------- */
+.mod{width:320px}
+.tbl{
+  --tcols:2ch 13ch 6ch 6ch 11ch 1fr;
+  display:flex; flex-direction:column;
+  padding-top:11px;
+}
+.row{
+  display:grid; grid-template-columns:var(--tcols); column-gap:2ch;
+  align-items:center; height:17.5px; padding:0 9px;
+  white-space:nowrap;
+}
+.row.th{color:var(--num);font-weight:400}
+.row.sel{background:var(--focus);color:var(--panel);font-weight:700}
+.row.sel *{color:inherit}
+.mk{display:inline-block;width:2ch;overflow:hidden}
+.rn{text-align:right}
+.pb{display:inline-block;white-space:nowrap}
+.pb .on{color:var(--title)}
+.pb .off{color:var(--dim)}
+
+/* ---------- home: week + continue ---------- */
+.pad{padding:10px 11px}
+.week{flex:none}
+.days{display:flex;justify-content:space-between;gap:1ch;white-space:nowrap}
+.trend{display:flex;gap:3px;height:5px;margin:9px 0}
+.trend i{display:block;height:5px;border-radius:1px;background:var(--title)}
+.trend i.z{flex:0 0 3px;background:transparent}
+.week-sum{white-space:nowrap}
+.cont{flex:1}
+.cont-line,.cont-keys{white-space:nowrap}
+
+/* ---------- drill / verdict ---------- */
+.qmeta{flex:none;display:flex;align-items:center;gap:1ch;white-space:nowrap;height:var(--row)}
+.badge{
+  display:inline-block;background:var(--title);color:var(--panel);
+  font-weight:700;padding:1px 5px 0;border-radius:3px;line-height:12.5px;
+}
+.test{flex:none;margin-top:9px;padding:13px 0 11px}
+.test.grow{flex:1;min-height:0}
+.qstem{padding:0 10px;white-space:nowrap}
+.qblank{height:9px}
+.opts{--ocols:2ch 2ch 1fr auto;display:flex;flex-direction:column}
+.opt{
+  display:grid;grid-template-columns:var(--ocols);column-gap:1ch;
+  align-items:center;height:18px;padding:0 9px;white-space:nowrap;
+}
+.opt.sel{background:var(--focus);color:var(--panel);font-weight:700}
+.opt.sel *{color:inherit}
+.opt .let{color:var(--dim)}
+.opt.bad .let{color:var(--bad)}
+.opt.okr .let{color:var(--ok)}
+.opt.mut{color:var(--dim)}
+.tag{justify-self:end;color:var(--dim);padding-left:2ch}
+.opt.bad .tag{color:var(--bad)}
+.opt.okr .tag{color:var(--ok)}
+
+/* one-row bordered answer / verdict strip */
+.ansline{
+  flex:none;display:flex;align-items:center;gap:1ch;
+  height:calc(var(--row) + 2px);padding:0 10px;margin-top:9px;
+  white-space:nowrap;
+}
+.caret{display:inline-block;width:1ch;height:11px;background:var(--focus);border-radius:1px}
+.infobar{
+  flex:none;display:flex;justify-content:space-between;align-items:center;
+  height:calc(var(--row) + 2px);padding:0 10px;margin-top:9px;
+  white-space:nowrap;color:var(--dim);
+}
+
+.expl{flex:1;display:flex;flex-direction:column;padding:12px 0 11px;margin-top:9px;min-height:0}
+.exl{padding:0 10px;color:var(--dim);white-space:nowrap;height:var(--row)}
+
+/* ---------- stats ---------- */
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);grid-auto-rows:calc(5 * var(--row));gap:9px}
+.tile{padding:12px 10px 0;display:flex;justify-content:space-between;align-items:flex-start}
+.tcol{min-width:0}
+.tnum{font-size:18px;line-height:21px;font-weight:700;color:var(--num);white-space:nowrap}
+.tnum .u{font-size:10px;line-height:1;font-weight:400;color:var(--dim);margin-left:.5ch}
+.tsub{margin-top:2px;color:var(--dim);white-space:nowrap}
+.gauge{display:grid;grid-template-columns:repeat(10,4px);grid-auto-rows:4px;gap:1px;margin-top:2px;flex:none}
+.gauge i{display:block;width:4px;height:4px;background:var(--border);border-radius:.5px}
+.gauge i.on{background:var(--ok)}
+
+.dist{flex:1;display:flex;flex-direction:column;justify-content:space-evenly;padding:10px 0;margin-top:9px;min-height:0}
+.drow{
+  --dcols:13ch 7ch 1fr;
+  display:grid;grid-template-columns:var(--dcols);column-gap:1ch;
+  align-items:center;height:26px;padding:0 10px;white-space:nowrap;
+}
+.dnum{text-align:right;color:var(--num)}
+.dbar{height:8px;border-radius:2px;background:var(--border);overflow:hidden}
+.dbar i{display:block;height:8px;border-radius:2px;background:var(--title)}
+
+/* ---------- fixed bottom bars ---------- */
+.keys{flex:none;height:calc(var(--row) + 12px);margin-top:auto;padding-top:12px;white-space:nowrap;color:var(--dim)}
+.status{flex:none;height:var(--row);position:relative;white-space:nowrap;color:var(--dim)}
+.status .sr{position:absolute;right:4ch;top:0}
+</style>
+</head>
+<body>
+
+<!-- ============================================================ 01 · HOME -->
+<section class="screen" id="home">
+  <div class="tb">
+    <span class="l">刷题 · 考编</span>
+    <span class="r">常识判断 · 第 <span class="num">12</span> 天</span>
+  </div>
+
+  <div class="hd">
+    <div class="kv">
+      <span class="k">今日</span><span class="v"><span class="num">12</span> 题 · <span class="num">75%</span> 正确</span>
+      <span class="k">待复习</span><span class="v"><span class="num">12</span> 到期 · <span class="num">1</span> 逾期</span>
+      <span class="k">错题本</span><span class="v"><span class="num">38</span> 题</span>
+      <span class="k">题库</span><span class="v"><span class="num">28,665</span> 题 · <span class="num">6</span> 模块</span>
+      <span class="k">连续</span><span class="v"><span class="num">12</span> 天</span>
+    </div>
+    <div class="hints">
+      <span class="hint"><span class="key">enter</span><span class="dim">开始</span></span>
+      <span class="hint"><span class="key">/</span><span class="dim">过滤</span></span>
+      <span class="hint"><span class="key">p</span><span class="dim">套卷</span></span>
+
+      <span class="hint"><span class="key">r</span><span class="dim">复习</span></span>
+      <span class="hint"><span class="key">s</span><span class="dim">统计</span></span>
+      <span class="hint"><span class="key">?</span><span class="dim">帮助</span></span>
+
+      <span class="hint"><span class="key">:</span><span class="dim">命令</span></span>
+      <span class="hint"><span class="key">tab</span><span class="dim">切栏</span></span>
+      <span class="hint"><span class="key">q</span><span class="dim">退出</span></span>
+    </div>
+  </div>
+
+  <div class="body hug">
+    <div class="box focus mod">
+      <div class="bt">模块 <span class="dim">[</span><span class="num">6</span><span class="dim">]</span></div>
+      <div class="tbl">
+        <div class="row th">
+          <span class="mk"></span><span>模块</span><span class="rn">题量</span><span class="rn">正确率</span><span>进度条</span><span></span>
+        </div>
+        <div class="row sel">
+          <span class="mk">▌</span><span>判断推理</span><span class="rn">8,198</span><span class="rn">55%</span>
+          <span class="pb"><span class="on">▰▰▰▰▰</span><span class="off">▱▱▱▱▱</span></span><span></span>
+        </div>
+        <div class="row">
+          <span class="mk"></span><span>言语理解与表达</span><span class="rn num">7,646</span><span class="rn num">61%</span>
+          <span class="pb"><span class="on">▰▰▰▰▰▰</span><span class="off">▱▱▱▱</span></span><span></span>
+        </div>
+        <div class="row">
+          <span class="mk"></span><span>常识判断</span><span class="rn num">4,882</span><span class="rn num">68%</span>
+          <span class="pb"><span class="on">▰▰▰▰▰▰▰</span><span class="off">▱▱▱</span></span><span></span>
+        </div>
+        <div class="row">
+          <span class="mk"></span><span>资料分析</span><span class="rn num">3,606</span><span class="rn num">72%</span>
+          <span class="pb"><span class="on">▰▰▰▰▰▰▰</span><span class="off">▱▱▱</span></span><span></span>
+        </div>
+        <div class="row">
+          <span class="mk"></span><span>数量关系</span><span class="rn num">3,247</span><span class="rn num">41%</span>
+          <span class="pb"><span class="on">▰▰▰▰</span><span class="off">▱▱▱▱▱▱</span></span><span></span>
+        </div>
+        <div class="row">
+          <span class="mk"></span><span>政治理论</span><span class="rn num">1,086</span><span class="rn num">63%</span>
+          <span class="pb"><span class="on">▰▰▰▰▰▰</span><span class="off">▱▱▱▱</span></span><span></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="col" style="flex:1">
+      <div class="box week">
+        <div class="bt">本周</div>
+        <div class="pad">
+          <div class="days">
+            <span>周一 <span class="num">8</span> 题</span>
+            <span>周二 <span class="num">12</span></span>
+            <span>周三 <span class="num">0</span></span>
+            <span>周四 <span class="num">15</span></span>
+            <span>周五 <span class="num">9</span></span>
+            <span>周六 <span class="num">22</span></span>
+            <span>周日 <span class="num">18</span></span>
+          </div>
+          <div class="trend">
+            <i style="flex:8 1 0"></i>
+            <i style="flex:12 1 0"></i>
+            <i class="z"></i>
+            <i style="flex:15 1 0"></i>
+            <i style="flex:9 1 0"></i>
+            <i style="flex:22 1 0"></i>
+            <i style="flex:18 1 0"></i>
+          </div>
+          <div class="week-sum"><span class="num">7</span> 日 <span class="num">84</span> 题 · <span class="num">64%</span> 正确</div>
+        </div>
+      </div>
+
+      <div class="box cont">
+        <div class="bt">继续</div>
+        <div class="pad">
+          <div class="cont-line"><span class="cool">2025 山东</span> <span class="num">90</span> 题 · 第 <span class="num">43/90</span> · 已用 <span class="num">21:07</span></div>
+          <div class="cont-keys"><span class="key">enter</span> <span class="dim">继续</span> · <span class="key">drop</span> <span class="dim">放弃</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="keys">
+    <span class="key">tab</span> <span class="dim">切栏</span>
+    <span class="sep"> · </span><span class="key">↵</span> <span class="dim">开始</span>
+    <span class="sep"> · </span><span class="key">/</span> <span class="dim">过滤</span>
+    <span class="sep"> · </span><span class="key">:</span> <span class="dim">命令</span>
+    <span class="sep"> · </span><span class="key">?</span> <span class="dim">帮助</span>
+    <span class="sep"> · </span><span class="key">q</span> <span class="dim">退出</span>
+  </div>
+  <div class="status">
+    <span class="dim">已连接</span> <span class="cool">shuati/main</span> · <span class="num">12:03</span> <span class="dim">同步</span>
+    <span class="sr"><span class="ok">●</span> <span class="dim">在线</span></span>
+  </div>
+</section>
+
+<!-- ============================================================ 02 · DRILL -->
+<section class="screen" id="drill">
+  <div class="tb">
+    <span class="l">练习 · 常识判断</span>
+    <span class="r"><span class="step"><span class="on">▰▰▰</span><span class="off">▱▱▱▱▱▱▱</span></span>第 <span class="num">3/10</span> 题 · <span class="num">02:13</span></span>
+  </div>
+
+  <div class="body" style="flex-direction:column">
+    <div class="qmeta">
+      <span class="badge">[单选] 常识判断</span>
+      <span class="dim">·</span>
+      <span class="dim">来源</span> <span class="cool">民法典</span>
+      <span class="dim">·</span>
+      <span class="dim">作答</span> <span class="num">2,341</span> <span class="dim">次</span>
+    </div>
+
+    <div class="box focus test grow">
+      <div class="bt">题目</div>
+      <div class="qstem">下列不属于夫妻共同财产的是：</div>
+      <div class="qblank"></div>
+      <div class="opts">
+        <div class="opt sel">
+          <span class="mk">▌</span><span class="let">A</span><span>婚前房屋在婚后所得的租金</span><span></span>
+        </div>
+        <div class="opt">
+          <span class="mk"></span><span class="let">B</span><span>夫妻关系存续期间，军人的复员费和自主择业费</span><span></span>
+        </div>
+        <div class="opt">
+          <span class="mk"></span><span class="let">C</span><span>赠与合同中确定只归一方的财产</span><span></span>
+        </div>
+        <div class="opt">
+          <span class="mk"></span><span class="let">D</span><span>婚姻存续期间虽未实际取得，但明确可以取得的财产性收益</span><span></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="box ansline">
+      <span class="dim">你的答案</span>
+      <span class="dim">›</span>
+      <span class="caret"></span>
+    </div>
+
+    <div class="box infobar">
+      <span><span class="dim">标签</span> <span class="fg">民法典 · 夫妻财产</span></span>
+      <span><span class="dim">你的历史</span> <span class="fg">答过 <span class="num">2</span> 次 · 对 <span class="num">1</span></span></span>
+      <span><span class="dim">全站正确率</span> <span class="num">55%</span></span>
+    </div>
+  </div>
+
+  <div class="keys">
+    <span class="key">A-D</span> <span class="dim">选择</span>
+    <span class="sep"> · </span><span class="key">↵</span> <span class="dim">提交</span>
+    <span class="sep"> · </span><span class="key">s</span> <span class="dim">跳过</span>
+    <span class="sep"> · </span><span class="key">f</span> <span class="dim">收藏</span>
+    <span class="sep"> · </span><span class="key">n</span> <span class="dim">笔记</span>
+    <span class="sep"> · </span><span class="key">q</span> <span class="dim">退出</span>
+  </div>
+  <div class="status">
+    <span class="dim">已记录</span> <span class="num">2</span> <span class="dim">题 · 正确</span> <span class="num">2</span>
+    <span class="sr"><span class="ok">●</span> <span class="dim">在线</span></span>
+  </div>
+</section>
+
+<!-- ============================================================ 03 · VERDICT -->
+<section class="screen" id="verdict">
+  <div class="tb">
+    <span class="l">练习 · 常识判断</span>
+    <span class="r"><span class="step"><span class="on">▰▰▰</span><span class="off">▱▱▱▱▱▱▱</span></span>第 <span class="num">3/10</span> · <span class="num">02:31</span></span>
+  </div>
+
+  <div class="body" style="flex-direction:column">
+    <div class="qmeta">
+      <span class="badge">[单选] 常识判断</span>
+      <span class="dim">·</span>
+      <span class="dim">来源</span> <span class="cool">民法典</span>
+      <span class="dim">·</span>
+      <span class="dim">作答</span> <span class="num">2,341</span> <span class="dim">次</span>
+    </div>
+
+    <div class="box test">
+      <div class="bt">题目</div>
+      <div class="qstem">下列不属于夫妻共同财产的是：</div>
+      <div class="qblank"></div>
+      <div class="opts">
+        <div class="opt bad">
+          <span class="mk">✗</span><span class="let">A</span><span>婚前房屋在婚后所得的租金</span><span class="tag">你选的</span>
+        </div>
+        <div class="opt mut">
+          <span class="mk"></span><span class="let">B</span><span>夫妻关系存续期间，军人的复员费和自主择业费</span><span></span>
+        </div>
+        <div class="opt mut">
+          <span class="mk"></span><span class="let">C</span><span>赠与合同中确定只归一方的财产</span><span></span>
+        </div>
+        <div class="opt okr">
+          <span class="mk">✓</span><span class="let">D</span><span>婚姻存续期间虽未实际取得，但明确可以取得的财产性收益</span><span class="tag">正确答案</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="box ansline">
+      <span class="bad">✗ 错误</span>
+      <span class="dim"> · </span><span class="dim">正确答案</span> <span class="ok b">D</span>
+      <span class="dim"> · </span><span class="dim">用时</span> <span class="num">18</span> <span class="dim">秒</span>
+    </div>
+
+    <div class="box focus expl">
+      <div class="bt">解析</div>
+      <div class="exl">A 项租金属于婚后经营性收入；</div>
+      <div class="exl">B 项复员费按婚姻存续年限折算为共同财产；</div>
+      <div class="exl">C 项赠与合同确定只归一方的，属个人财产。<span class="ok b">D 项为本题正确选项</span></div>
+      <div class="exl" style="margin-top:6px"><span class="dim">e 收起解析</span></div>
+    </div>
+  </div>
+
+  <div class="keys">
+    <span class="key">↵</span> <span class="dim">下一题</span>
+    <span class="sep"> · </span><span class="key">e</span> <span class="dim">展开解析</span>
+    <span class="sep"> · </span><span class="key">f</span> <span class="dim">收藏</span>
+    <span class="sep"> · </span><span class="key">n</span> <span class="dim">笔记</span>
+    <span class="sep"> · </span><span class="key">q</span> <span class="dim">退出</span>
+  </div>
+  <div class="status">
+    <span class="dim">已记录 · SM-2 下次 明天</span>
+    <span class="sr"><span class="ok">●</span> <span class="dim">已同步</span></span>
+  </div>
+</section>
+
+<!-- ============================================================ 04 · STATS -->
+<section class="screen" id="stats">
+  <div class="tb">
+    <span class="l">统计</span>
+    <span class="r">近 7 日</span>
+  </div>
+
+  <div class="body" style="flex-direction:column">
+    <div class="tiles">
+      <div class="box tile">
+        <div class="bt">今日</div>
+        <div class="tcol">
+          <div class="tnum">12<span class="u">题</span></div>
+          <div class="tsub"><span class="num">75%</span> 正确</div>
+        </div>
+        <span class="gauge" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+      <div class="box tile">
+        <div class="bt">待复习</div>
+        <div class="tcol">
+          <div class="tnum">12</div>
+          <div class="tsub"><span class="num">逾期 1</span></div>
+        </div>
+        <span class="gauge" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+      </div>
+      <div class="box tile">
+        <div class="bt">错题本</div>
+        <div class="tcol">
+          <div class="tnum">38</div>
+          <div class="tsub"><span class="num">常识判断 12</span></div>
+        </div>
+        <span class="gauge" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+      <div class="box tile">
+        <div class="bt">题库</div>
+        <div class="tcol">
+          <div class="tnum">28,665</div>
+          <div class="tsub"><span class="num">含图 10,892</span></div>
+        </div>
+        <span class="gauge" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+      <div class="box tile">
+        <div class="bt">连续</div>
+        <div class="tcol">
+          <div class="tnum">12<span class="u">天</span></div>
+          <div class="tsub"><span class="num">最长 19</span></div>
+        </div>
+        <span class="gauge" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+      <div class="box tile">
+        <div class="bt">套卷</div>
+        <div class="tcol">
+          <div class="tnum"><span class="u" style="margin:0 .5ch 0 0">已交</span>17<span class="u">份</span></div>
+          <div class="tsub"><span class="num">平均 45%</span></div>
+        </div>
+        <span class="gauge" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+    </div>
+
+    <div class="box focus dist">
+      <div class="bt">模块分布</div>
+      <div class="drow"><span>判断推理</span><span class="dnum">8,198</span><span class="dbar"><i style="width:100%"></i></span></div>
+      <div class="drow"><span>言语理解与表达</span><span class="dnum">7,646</span><span class="dbar"><i style="width:93%"></i></span></div>
+      <div class="drow"><span>常识判断</span><span class="dnum">4,882</span><span class="dbar"><i style="width:60%"></i></span></div>
+      <div class="drow"><span>资料分析</span><span class="dnum">3,606</span><span class="dbar"><i style="width:44%"></i></span></div>
+      <div class="drow"><span>数量关系</span><span class="dnum">3,247</span><span class="dbar"><i style="width:40%"></i></span></div>
+      <div class="drow"><span>政治理论</span><span class="dnum">1,086</span><span class="dbar"><i style="width:13%"></i></span></div>
+    </div>
+  </div>
+
+  <div class="keys">
+    <span class="key">r</span> <span class="dim">刷新</span>
+    <span class="sep"> · </span><span class="key">/</span> <span class="dim">过滤</span>
+    <span class="sep"> · </span><span class="key">esc</span> <span class="dim">返回</span>
+    <span class="sep"> · </span><span class="key">q</span> <span class="dim">退出</span>
+  </div>
+  <div class="status">
+    <span class="dim">已加载 ·</span> <span class="num">412</span> <span class="dim">ms</span>
+    <span class="sr"><span class="ok">●</span> <span class="dim">已同步</span></span>
+  </div>
+</section>
+
+</body>
+</html>

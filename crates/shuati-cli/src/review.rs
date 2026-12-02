@@ -325,6 +325,88 @@ pub async fn due_items(db: &Db, limit: usize) -> anyhow::Result<Vec<DueItem>> {
     due_items_on(db.client(), limit).await
 }
 
+// ============================================================
+// TUI 入口：复习队列的公开薄封装（只增不改，行内流程仍走 flow_on）
+// ============================================================
+
+/// 一次反馈定稿后的调度结果，用于状态行的「下次复习 …」。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NextReview {
+    /// 距下次到期的秒数
+    pub due_in_secs: i64,
+    /// 间隔天数（SM-2 算出）
+    pub interval_days: f64,
+}
+
+/// 取到期复习题（含题目内容）；题目记录已丢失的条目直接跳过。
+pub async fn queue(db: &Db, limit: usize) -> anyhow::Result<Vec<shuati_core::model::Question>> {
+    let items = due_items_on(db.client(), limit).await?;
+    let mut questions = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(question) = question_on(db.client(), &item.question).await? {
+            questions.push(question);
+        }
+    }
+    Ok(questions)
+}
+
+/// 建一条 `mode='review'` 的会话，返回会话 id。
+pub async fn start_session(
+    db: &Db,
+    device_id: &str,
+    questions: &[shuati_core::model::Question],
+) -> anyhow::Result<RecordId> {
+    let ids: Vec<RecordId> = questions.iter().filter_map(|q| q.id.clone()).collect();
+    create_review_session_on(db.client(), device_id, &ids).await
+}
+
+/// 反馈定稿后落库：attempt（带 review_grade）→ SM-2 → 推进 cursor。
+///
+/// 顺序与行内 `flow_on` 一致：**先反馈、再落库**——这正是 review 与 drill 的语义差别。
+#[allow(clippy::too_many_arguments)]
+pub async fn submit(
+    db: &Db,
+    session: &RecordId,
+    question: &RecordId,
+    seq: usize,
+    chosen: &[String],
+    correct: bool,
+    elapsed_ms: u64,
+    device_id: &str,
+    grade: Grade,
+) -> anyhow::Result<NextReview> {
+    create_attempt_on(
+        db.client(),
+        session,
+        question,
+        seq,
+        chosen,
+        correct,
+        elapsed_ms,
+        device_id,
+        grade.as_str(),
+    )
+    .await?;
+    let state = apply_grade_on(db.client(), question, grade, device_id, !correct).await?;
+    advance_cursor_on(db.client(), session, seq + 1).await?;
+    Ok(NextReview {
+        due_in_secs: state.due_in_secs,
+        interval_days: state.interval_days,
+    })
+}
+
+/// 收尾会话（`finished` / `abandoned`），回填计数并记录用时。
+pub async fn close(
+    db: &Db,
+    session: &RecordId,
+    status: &str,
+    answered: usize,
+    correct: usize,
+    elapsed_ms: u64,
+) -> anyhow::Result<()> {
+    close_session_on(db.client(), session, status, answered, correct, elapsed_ms).await
+}
+
 /// 到期题数（stats 用），口径与 [`due_items`] 一致。
 pub async fn due_count(db: &Db) -> anyhow::Result<i64> {
     due_count_on(db.client()).await

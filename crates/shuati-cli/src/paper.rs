@@ -545,6 +545,47 @@ async fn fetch_papers(db: &Db) -> Result<Vec<PaperBrief>> {
 }
 
 // ============================================================
+// 表格屏（全屏 TUI）用的投影
+// ============================================================
+
+/// 套卷表格屏的一行。
+///
+/// `ordinal` 是**全表**序号（1 起），与 `papers` 列表里看到的编号、`paper <序号>`
+/// 接受的选择器是同一套：`keyword_matches` 特意保留全表序号而不是过滤结果的序号，
+/// 表格屏没有过滤，这里同样从全表计数，避免两处编号将来各走一边。
+///
+/// 标题在这里保持**原文**：截断要看终端宽度，属于渲染层的事（`tui::tables` 按显示宽度
+/// 截断），数据层不该假装知道自己有多少列。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperRow {
+    /// 1 起的全表序号
+    pub ordinal: usize,
+    pub year: i64,
+    pub region: String,
+    pub question_count: i64,
+    /// 建议分钟（卷上没写时按题量折算，与 `paper_duration` 同口径）
+    pub minutes: i64,
+    pub title: String,
+}
+
+/// 套卷列表（表格屏取数）：与 [`list_flow`] 同一排序、同一套序号。
+pub async fn paper_rows(db: &Db) -> Result<Vec<PaperRow>> {
+    let papers = fetch_papers(db).await?;
+    Ok(papers
+        .iter()
+        .enumerate()
+        .map(|(index, paper)| PaperRow {
+            ordinal: index + 1,
+            year: paper.year,
+            region: paper.region.clone(),
+            question_count: paper.question_count,
+            minutes: paper_duration(paper),
+            title: paper.title.clone(),
+        })
+        .collect())
+}
+
+// ============================================================
 // `paper <序号|关键词>`
 // ============================================================
 
@@ -599,6 +640,149 @@ pub async fn start_flow(
         session.duration
     )?;
     run_session(db, device_id, &mut session, input, out).await
+}
+
+// ============================================================
+// TUI 入口：套卷的公开薄封装（只增不改，行内流程仍走 start_flow/run_session）
+// ============================================================
+
+/// TUI 驱动一套卷所需的最小状态。
+///
+/// 语义与行内一致：每题落 attempt、**只有答错才送复习调度**、`q` 保存 cursor 并保持
+/// `active`、答完走 `finish_and_report` 那套交卷写入。
+#[derive(Debug, Clone)]
+pub struct PaperHandle {
+    pub id: RecordId,
+    pub paper: Option<RecordId>,
+    pub title: String,
+    pub duration: i64,
+    pub questions: Vec<RecordId>,
+    pub cursor: usize,
+    pub answered: i64,
+    pub correct: i64,
+    pub elapsed_ms: i64,
+}
+
+impl PaperHandle {
+    fn session(&self) -> PaperSession {
+        PaperSession {
+            id: self.id.clone(),
+            paper: self.paper.clone(),
+            title: self.title.clone(),
+            duration: self.duration,
+            questions: self.questions.clone(),
+            cursor: self.cursor,
+            answered: self.answered,
+            correct: self.correct,
+            elapsed_ms: self.elapsed_ms,
+        }
+    }
+}
+
+/// 开新卷：解析「序号 / 关键词」→ 建会话。解析失败返回 `None`（提示已写进内部 sink）。
+pub async fn prepare(db: &Db, device_id: &str, selector: &str) -> Result<Option<PaperHandle>> {
+    let mut sink = Vec::new();
+    let Some(paper_id) = resolve_paper_id(db, selector, &mut sink, "开卷").await? else {
+        let text = String::from_utf8_lossy(&sink).into_owned();
+        return Err(anyhow::anyhow!("{}", text.trim()));
+    };
+    let Some(paper) = load_paper(db, &paper_id).await? else {
+        return Err(anyhow::anyhow!("卷记录读取失败（可能已被重建）"));
+    };
+    if paper.questions.is_empty() {
+        return Err(anyhow::anyhow!("卷《{}》没有题目引用", paper.title));
+    }
+    let duration = paper
+        .duration_min
+        .unwrap_or_else(|| duration_min(paper.questions.len() as i64));
+    let session_id = create_paper_session(db, device_id, &paper).await?;
+    Ok(Some(PaperHandle {
+        id: session_id,
+        paper: Some(paper.id.clone()),
+        title: paper.title.clone(),
+        duration,
+        questions: paper.questions.clone(),
+        cursor: 0,
+        answered: 0,
+        correct: 0,
+        elapsed_ms: 0,
+    }))
+}
+
+/// 续最近一条 `active` 的套卷会话（等价于行内 `resume` 的第一条）。
+pub async fn resume_latest(db: &Db) -> Result<Option<PaperHandle>> {
+    let rows = fetch_active_sessions(db).await?;
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    let total = total_of(&row);
+    Ok(Some(PaperHandle {
+        id: row.id.clone(),
+        paper: row.paper.clone(),
+        title: row
+            .title
+            .clone()
+            .unwrap_or_else(|| "（未命名套卷）".to_string()),
+        duration: 0,
+        questions: row.questions.clone(),
+        cursor: row.cursor.clamp(0, total) as usize,
+        answered: 0,
+        correct: 0,
+        elapsed_ms: row.elapsed_ms.max(0),
+    }))
+}
+
+/// 一题落库：attempt + （答错时）复习调度 + 推进 cursor + 保存进度。
+pub async fn record_answer(
+    db: &Db,
+    handle: &mut PaperHandle,
+    index: usize,
+    chosen: &[String],
+    correct: bool,
+    elapsed_ms: i64,
+    device_id: &str,
+) -> Result<()> {
+    let question = handle
+        .questions
+        .get(index)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("题号越界：{index}"))?;
+    let session = handle.session();
+    create_attempt(
+        db,
+        device_id,
+        &session,
+        &question,
+        index + 1,
+        chosen,
+        correct,
+        elapsed_ms,
+    )
+    .await?;
+    if !correct {
+        // 套卷只把答错送进复习调度；答对是预期结果，不写 review_item。
+        crate::review::on_practice_answer(db, &question, false, device_id).await?;
+    }
+    handle.answered += 1;
+    if correct {
+        handle.correct += 1;
+    }
+    handle.elapsed_ms += elapsed_ms;
+    handle.cursor = (index + 1).min(handle.questions.len());
+    save_progress(db, handle).await
+}
+
+/// 保存 cursor / 计数 / 累计耗时（会话保持 `active`）。
+pub async fn save_progress(db: &Db, handle: &PaperHandle) -> Result<()> {
+    let session = handle.session();
+    persist_progress(db, &session).await
+}
+
+/// 交卷：与行内 `finish_and_report` 同一套写入（计数由 attempts 汇总）。
+pub async fn finish(db: &Db, handle: &PaperHandle) -> Result<()> {
+    let session = handle.session();
+    let mut sink = Vec::new();
+    finish_and_report(db, &session, &mut sink).await
 }
 
 /// 解析卷选择器（全表序号或关键词）。

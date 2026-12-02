@@ -589,6 +589,94 @@ pub async fn flow(
 }
 
 // ============================================================
+// TUI 入口：无限模式的公开薄封装（只增不改，行内 flow 仍走原路径）
+// ============================================================
+
+/// TUI 驱动无限模式所需的状态。
+#[derive(Debug, Clone)]
+pub struct RandomHandle {
+    pub session: RecordId,
+    pub ids: Vec<RecordId>,
+    pub include_images: bool,
+    pub filter: QuestionFilter,
+    /// 已出题数（含跳过），对应行内的 `queue.served()`
+    pub served: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+/// 取候选池 + 建会话；候选为空返回 `None`。
+pub async fn prepare(
+    db: &Db,
+    device_id: &str,
+    include_images: bool,
+    filter: QuestionFilter,
+) -> Result<Option<RandomHandle>> {
+    let ids = candidate_ids(db.client(), include_images, filter).await?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let session = open_session(db.client(), device_id).await?;
+    Ok(Some(RandomHandle {
+        session,
+        ids,
+        include_images,
+        filter,
+        served: 0,
+        answered: 0,
+        correct: 0,
+    }))
+}
+
+/// 一题落库：attempt + SM-2（对 good / 错 again）+ 保存进度。
+#[allow(clippy::too_many_arguments)]
+pub async fn record(
+    db: &Db,
+    handle: &RandomHandle,
+    question: &RecordId,
+    seq: i64,
+    chosen: &[String],
+    correct: bool,
+    elapsed_ms: i64,
+    device_id: &str,
+) -> Result<()> {
+    write_attempt(
+        db.client(),
+        &handle.session,
+        question,
+        seq,
+        chosen,
+        correct,
+        elapsed_ms,
+        device_id,
+    )
+    .await?;
+    review::on_practice_answer(db, question, correct, device_id).await?;
+    save_progress(
+        db.client(),
+        &handle.session,
+        handle.answered,
+        handle.correct,
+        handle.served,
+        elapsed_ms,
+    )
+    .await
+}
+
+/// 收尾：会话置 `finished`。
+pub async fn close(db: &Db, handle: &RandomHandle, elapsed_ms: i64) -> Result<()> {
+    close_session(
+        db.client(),
+        &handle.session,
+        handle.answered,
+        handle.correct,
+        handle.served,
+        elapsed_ms,
+    )
+    .await
+}
+
+// ============================================================
 // 测试
 // ============================================================
 

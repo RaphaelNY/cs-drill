@@ -15,5 +15,6 @@ pub mod review;
 pub mod search;
 pub mod stats;
 pub mod sync;
+pub mod tui;
 pub mod ui;
 pub mod random;

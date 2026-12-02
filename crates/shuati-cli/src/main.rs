@@ -1,7 +1,7 @@
 use shuati_cli::config::Config;
 use shuati_cli::db::{self, Db, QuestionFilter};
 use shuati_cli::ui::{self, Tone};
-use shuati_cli::{drill, dup, input as cli_input, login, migrate, note, paper, random, retag, review, search, stats, sync};
+use shuati_cli::{drill, dup, input as cli_input, login, migrate, note, paper, random, retag, review, search, stats, sync, tui};
 use std::io::{BufRead, Write};
 
 const HELP: &str = "\
@@ -30,14 +30,16 @@ const HELP: &str = "\
   login / logout        登录（把凭据存到 ~/.config/shuati/） / 清除本机凭据
   whoami                当前身份与凭据来源
   guide                 首次使用指引
+  tui                   进全屏界面（无参数运行 shuati 也是它）
   help                  本帮助
-  quit                  退出";
+  quit                  退出
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    // 没有凭据时不要直接退出：先进一次登录引导（首次使用就是这个场景）
-    let cfg = match Config::from_env() {
-        Ok(c) => c,
+全局参数：--plain 强制行内输出（等同 SHUATI_PLAIN=1），管道里永远走行内";
+
+/// 取连接配置；没有凭据时先走一次登录/注册引导（首次使用就是这个场景）。
+async fn load_config() -> anyhow::Result<Config> {
+    match Config::from_env() {
+        Ok(c) => Ok(c),
         Err(e) => {
             let stdout = std::io::stdout();
             let mut out = stdout.lock();
@@ -82,14 +84,24 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
             }
             match Config::from_env() {
-                Ok(c) => c,
+                Ok(c) => Ok(c),
                 Err(_) => {
                     writeln!(out, "仍然没有可用凭据，退出。下次运行 `shuati login` 再试。")?;
                     std::process::exit(2);
                 }
             }
         }
-    };
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // `--plain` 只影响路由，不是命令：先从参数里摘掉，剩下的才是命令词
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let plain = argv.iter().any(|a| a == "--plain") || std::env::var_os("SHUATI_PLAIN").is_some();
+    argv.retain(|a| a != "--plain");
+
+    let cfg = load_config().await?;
 
     // SHUATI_COLOR=always/never 覆盖自动探测（管道给 `less -R`、截图、日志都用得上）
     match std::env::var("SHUATI_COLOR").ok().as_deref() {
@@ -97,6 +109,18 @@ async fn main() -> anyhow::Result<()> {
         Some("never") | Some("0") | Some("no") => ui::set_color_override(Some(false)),
         _ => {}
     }
+    // 全屏路由：无参数 = 首页；`tui` = 显式进首页；`--plain` / SHUATI_PLAIN 强制行内
+    let wants_tui = !plain && (argv.is_empty() || argv[0] == "tui");
+    if wants_tui && tui::available() {
+        let conn = db::connect(&cfg.url, &cfg.ns, &cfg.db, &cfg.user, &cfg.pass, cfg.auth, &cfg.access).await?;
+        // 上次硬杀留下的 active 会话先收尾（与行内模式同一套规则）
+        let _ = db::close_stale_sessions(&conn, &cfg.device_id, 30).await?;
+        return tui::run(&conn, &cfg).await;
+    }
+    if wants_tui {
+        println!("{}", ui::paint(Tone::Dim, "当前终端不支持全屏界面，改用行内模式（--plain 可显式指定）。"));
+    }
+
     println!("{}", ui::paint(Tone::Dim, &format!("连接 {}/{} …", cfg.ns, cfg.db)));
     let conn = db::connect(&cfg.url, &cfg.ns, &cfg.db, &cfg.user, &cfg.pass, cfg.auth, &cfg.access).await?;
 
@@ -161,6 +185,17 @@ async fn main() -> anyhow::Result<()> {
         match cmd {
             "quit" | "exit" | "q" => break,
             "help" | "h" | "?" => writeln!(out, "{HELP}")?,
+            "tui" => {
+                if tui::available() {
+                    tui::run(&conn, &cfg).await?;
+                } else {
+                    writeln!(
+                        out,
+                        "{}",
+                        ui::paint(Tone::Warn, "当前终端不支持全屏界面（或设了 SHUATI_PLAIN）。")
+                    )?;
+                }
+            }
             "modules" => cmd_modules(&conn, &mut out).await?,
             "stats" => stats::flow(&conn, &tokens, &mut out).await?,
             "wrong" => match parse_wrong_args(&tokens) {

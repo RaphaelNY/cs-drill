@@ -53,7 +53,7 @@
 use crate::db::{rid_key, Db, ModuleCount};
 use crate::ui::{self, display_width, pad_display};
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc, Weekday};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use surrealdb::engine::any::Any;
@@ -513,6 +513,269 @@ async fn flow_on(client: &Surreal<Any>, bank: &[ModuleCount], out: &mut impl Wri
     }
     write_hint(out, panel.due)?;
     Ok(())
+}
+
+// ============================================================
+// 全屏首页（`shuati` 无参数进入）
+// ============================================================
+
+/// 首页一屏需要的全部数据。字段单位统一是「条 / 题 / 天 / 毫秒」，渲染层只管排版。
+#[derive(Debug, Clone, Default)]
+pub struct HomeData {
+    /// 题库：总题量、模块数、含图题量
+    pub bank_total: i64,
+    pub module_count: usize,
+    pub image_total: i64,
+    /// 近 24 小时
+    pub today_answered: i64,
+    pub today_correct: i64,
+    /// 近 7 日
+    pub week_answered: i64,
+    pub week_correct: i64,
+    /// 复习：到期条目，以及其中「今天零点前就已过期」的条数
+    pub due: i64,
+    pub overdue: i64,
+    /// 错题本：条数 + 最集中的模块（题数并列时取模块名字典序最小）
+    pub wrong_total: i64,
+    pub wrong_top: Option<(String, i64)>,
+    /// 连续刷题天数
+    pub streak: i64,
+    /// 模块明细（题量 + 近 30 日作答与正确数），顺序沿用 `module_counts()` 的 ORDER BY
+    pub modules: Vec<ModuleStat>,
+    /// 近 7 个自然日题量（旧 → 新，最后一条是今天）
+    pub week_days: Vec<DayCount>,
+    /// 最近一条可续的套卷会话
+    pub resume: Option<ResumeInfo>,
+    /// 本屏取数耗时
+    pub elapsed_ms: u64,
+}
+
+/// 一个模块的首页明细。
+#[derive(Debug, Clone, Default)]
+pub struct ModuleStat {
+    pub module: String,
+    pub total: i64,
+    /// 近 [`MODULE_WINDOW_DAYS`] 日的作答 / 正确数
+    pub answered: i64,
+    pub correct: i64,
+}
+
+/// 近 7 日里的一天。
+#[derive(Debug, Clone, Default)]
+pub struct DayCount {
+    pub label: String,
+    pub count: i64,
+}
+
+/// 可续的套卷会话（`resume` 命令看到的第一条）。
+#[derive(Debug, Clone, Default)]
+pub struct ResumeInfo {
+    pub title: String,
+    pub cursor: i64,
+    pub total: i64,
+    pub elapsed_secs: u64,
+}
+
+impl HomeData {
+    /// 近 24 小时正确率（0–100）；没作答时给 0。
+    pub fn today_pct(&self) -> f64 {
+        ui::pct(self.today_correct, self.today_answered)
+    }
+
+    /// 近 7 日正确率（0–100）；没作答时给 0。
+    pub fn week_pct(&self) -> f64 {
+        ui::pct(self.week_correct, self.week_answered)
+    }
+}
+
+/// 模块正确率的统计窗口（天）。
+const MODULE_WINDOW_DAYS: i64 = 30;
+
+/// `SELECT title, cursor, questions, elapsed_ms FROM practice_session WHERE status='active' AND mode='paper'`
+#[derive(Debug, SurrealValue)]
+struct ActivePaperRow {
+    title: Option<String>,
+    cursor: i64,
+    questions: Vec<RecordId>,
+    elapsed_ms: i64,
+}
+
+/// 取一屏首页数据：并发发出所有查询，聚合留给本地。
+///
+/// 与 [`flow`] 同一套取数口径（复用同一个 `fetch_*_on`），区别只在于这里是
+/// **并发** 且只返回数据结构，不写任何字节。
+pub async fn home_data(db: &Db) -> Result<HomeData> {
+    let started = std::time::Instant::now();
+    let now = Utc::now();
+    let since = Datetime::from(now - Duration::days(FETCH_DAYS));
+    let client = db.client();
+
+    let (bank, attempts, reviews, images, resume) = tokio::join!(
+        db.module_counts(),
+        fetch_attempts_on(client, since),
+        fetch_review_rows_on(client),
+        fetch_image_counts_on(client),
+        fetch_resume_on(client),
+    );
+
+    let bank = bank.context("读取模块题量失败")?;
+    let attempts = attempts?;
+    let reviews = reviews?;
+    let images = images?;
+    let resume = resume?;
+
+    let stats = window_stats(&attempts, now);
+    let panel = ReviewPanel::from_rows(&reviews, now);
+
+    // 两步法补模块：作答过的题 + 错题本的题合成一次查询（与 `flow_on` 同法）。
+    let mut question_ids = stats.week_questions.clone();
+    question_ids.extend(panel.wrong_questions.iter().cloned());
+    let modules = fetch_modules_on(client, &question_ids).await?;
+
+    let mut all_attempt_ids: Vec<RecordId> = attempts.iter().map(|a| a.question.clone()).collect();
+    all_attempt_ids.extend(panel.wrong_questions.iter().cloned());
+    let all_modules = fetch_modules_on(client, &all_attempt_ids).await?;
+
+    let cutoff = local_day_start_utc(now);
+    let overdue = reviews
+        .iter()
+        .filter(|row| row.state != "graduated" && row.state != "suspended")
+        .filter(|row| {
+            let due_at: DateTime<Utc> = row.due_at.into();
+            due_at < cutoff
+        })
+        .count() as i64;
+
+    let bank_total = bank.iter().map(|m| m.total).sum();
+    let wrong_top = top_module(&panel.wrong_questions, &modules);
+
+    Ok(HomeData {
+        bank_total,
+        module_count: bank.len(),
+        image_total: images.with_images,
+        today_answered: stats.day_total,
+        today_correct: stats.day_right,
+        week_answered: stats.week_total,
+        week_correct: stats.week_right,
+        due: panel.due,
+        overdue,
+        wrong_total: panel.wrong_questions.len() as i64,
+        wrong_top,
+        streak: streak_of(&attempts, &local_today()),
+        modules: module_stats(&bank, &attempts, &all_modules, now),
+        week_days: last_days(&attempts, now, 7),
+        resume,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+/// 最近一条可续的套卷会话；没有就 `None`。
+async fn fetch_resume_on(client: &Surreal<Any>) -> Result<Option<ResumeInfo>> {
+    let rows: Vec<ActivePaperRow> = client
+        .query(
+            "SELECT title, cursor, questions, elapsed_ms FROM practice_session \
+             WHERE status = 'active' AND mode = 'paper' \
+             ORDER BY started_at DESC LIMIT 1",
+        )
+        .await
+        .context("读取可续套卷失败")?
+        .take(0)
+        .context("解析可续套卷失败（cursor / questions / elapsed_ms 结构异常）")?;
+    Ok(rows.into_iter().next().map(|row| {
+        let total = row.questions.len() as i64;
+        ResumeInfo {
+            title: row.title.unwrap_or_else(|| "（未命名套卷）".to_string()),
+            cursor: row.cursor.clamp(0, total.max(0)),
+            total,
+            elapsed_secs: (row.elapsed_ms.max(0) / 1000) as u64,
+        }
+    }))
+}
+
+/// 本地时区「今天零点」对应的 UTC 时刻；折算失败时退回 `now`。
+fn local_day_start_utc(now: DateTime<Utc>) -> DateTime<Utc> {
+    let local = now.with_timezone(&Local);
+    let Some(start) = local.date_naive().and_hms_opt(0, 0, 0) else {
+        return now;
+    };
+    Local
+        .from_local_datetime(&start)
+        .earliest()
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or(now)
+}
+
+/// 近 `days` 个自然日的题量（旧 → 新），标签是 `周一`…`周日`。
+fn last_days(attempts: &[AttemptRow], now: DateTime<Utc>, days: usize) -> Vec<DayCount> {
+    let today = now.with_timezone(&Local).date_naive();
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for row in attempts {
+        let at: DateTime<Utc> = row.answered_at.into();
+        let key = at.with_timezone(&Local).format(DATE_FMT).to_string();
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    (0..days)
+        .rev()
+        .map(|back| {
+            let date = today - Duration::days(back as i64);
+            let label = format!("周{}", weekday_cn(date.weekday()));
+            let count = counts
+                .get(&date.format(DATE_FMT).to_string())
+                .copied()
+                .unwrap_or(0);
+            DayCount { label, count }
+        })
+        .collect()
+}
+
+/// 周一 → `一` … 周日 → `日`。
+fn weekday_cn(day: Weekday) -> &'static str {
+    use Weekday::*;
+    match day {
+        Mon => "一",
+        Tue => "二",
+        Wed => "三",
+        Thu => "四",
+        Fri => "五",
+        Sat => "六",
+        Sun => "日",
+    }
+}
+
+/// 每个模块的题量 + 近 [`MODULE_WINDOW_DAYS`] 日作答/正确数（顺序沿用 `bank`）。
+fn module_stats(
+    bank: &[ModuleCount],
+    attempts: &[AttemptRow],
+    modules: &BTreeMap<String, String>,
+    now: DateTime<Utc>,
+) -> Vec<ModuleStat> {
+    let since = now - Duration::days(MODULE_WINDOW_DAYS);
+    let mut agg: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for row in attempts {
+        let at: DateTime<Utc> = row.answered_at.into();
+        if at < since {
+            continue;
+        }
+        let Some(module) = modules.get(&rid_key(&row.question)) else {
+            continue;
+        };
+        let entry = agg.entry(module.as_str()).or_insert((0, 0));
+        entry.0 += 1;
+        if row.correct {
+            entry.1 += 1;
+        }
+    }
+    bank.iter()
+        .map(|row| {
+            let (answered, correct) = agg.get(row.module.as_str()).copied().unwrap_or((0, 0));
+            ModuleStat {
+                module: row.module.clone(),
+                total: row.total,
+                answered,
+                correct,
+            }
+        })
+        .collect()
 }
 
 // ============================================================
@@ -1741,4 +2004,80 @@ mod tests {
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // ---- 首页（HomeData）的纯逻辑 ----
+
+    fn attempt_of(qid: &str, ts: &str, correct: bool) -> AttemptRow {
+        let at: DateTime<Utc> = DateTime::parse_from_rfc3339(ts)
+            .expect("测试时间戳合法")
+            .with_timezone(&Utc);
+        AttemptRow {
+            question: RecordId::new("question", qid),
+            correct,
+            answered_at: Datetime::from(at),
+        }
+    }
+
+    fn now_at(ts: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(ts)
+            .expect("测试时间戳合法")
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn last_days_returns_seven_buckets_oldest_first() {
+        let now = now_at("2026-12-02T09:00:00+08:00");
+        let rows = vec![
+            attempt_of("a", "2026-12-02T08:00:00+08:00", true), // 今天
+            attempt_of("b", "2026-12-02T07:00:00+08:00", false), // 今天
+            attempt_of("c", "2026-11-30T20:00:00+08:00", true), // 两天前
+            attempt_of("d", "2026-11-20T20:00:00+08:00", true), // 窗口外
+        ];
+        let days = last_days(&rows, now, 7);
+        assert_eq!(days.len(), 7);
+        assert_eq!(days[0].label, "周四", "{}", days[0].label); // 12-26
+        assert_eq!(days[6].label, "周三", "{}", days[6].label); // 12-02 今天
+        assert_eq!(days[6].count, 2, "今天两题：{days:?}");
+        assert_eq!(days[4].count, 1, "11-30 一题：{days:?}");
+        assert_eq!(days.iter().map(|d| d.count).sum::<i64>(), 3, "窗口外不计");
+    }
+
+    #[test]
+    fn module_stats_only_counts_recent_attempts() {
+        let now = now_at("2026-12-02T09:00:00+08:00");
+        let bank = vec![
+            ModuleCount { module: "常识判断".into(), total: 10 },
+            ModuleCount { module: "数量关系".into(), total: 5 },
+            ModuleCount { module: "政治理论".into(), total: 3 },
+        ];
+        let modules: BTreeMap<String, String> = [
+            ("question:a".to_string(), "常识判断".to_string()),
+            ("question:b".to_string(), "常识判断".to_string()),
+            ("question:c".to_string(), "数量关系".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let rows = vec![
+            attempt_of("a", "2026-12-01T10:00:00+08:00", true),
+            attempt_of("b", "2026-11-01T10:00:00+08:00", false), // 30 天外
+            attempt_of("c", "2026-11-20T10:00:00+08:00", true),
+        ];
+        let stats = module_stats(&bank, &rows, &modules, now);
+        assert_eq!(stats.len(), 3);
+        assert_eq!(stats[0].module, "常识判断");
+        assert_eq!((stats[0].answered, stats[0].correct), (1, 1));
+        assert_eq!((stats[1].answered, stats[1].correct), (1, 1));
+        // 没有任何作答的模块保留题库题量，计数为 0
+        assert_eq!((stats[2].answered, stats[2].correct), (0, 0));
+        assert_eq!(stats[2].total, 3);
+    }
+
+    #[test]
+    fn local_day_start_is_at_or_before_now() {
+        let now = now_at("2026-12-02T09:00:00+08:00");
+        let cutoff = local_day_start_utc(now);
+        assert!(cutoff <= now, "{cutoff} 应不晚于 {now}");
+        assert!(now - cutoff < Duration::days(2), "零点折算不该差出一天以上");
+    }
+
 }

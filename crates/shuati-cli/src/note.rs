@@ -13,6 +13,7 @@
 use crate::db::{self, Db};
 use crate::ui;
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::io::Write;
 use surrealdb::engine::any::Any;
 use surrealdb::types::{Datetime, RecordId, SurrealValue};
@@ -193,6 +194,89 @@ async fn list_on(client: &Surreal<Any>, only_fav: bool, limit: usize) -> Result<
         .await?
         .take(0)?;
     Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// 表格屏（全屏 TUI）用的投影
+// ---------------------------------------------------------------------------
+
+/// 列表里的一行：笔记记录 + 一次批量补齐的模块与题干摘要。
+///
+/// 题干在这里走 `html_to_text` + 压成单行 + 按字符截断（[`preview`]）：数据层只保证
+/// "不是一坨 HTML、不会无限长"，真正的按显示宽度截断归渲染层（`tui::tables`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteTableRow {
+    /// 所属模块；题目记录已丢失时是 `MISSING_MODULE`
+    pub module: String,
+    /// 是否收藏
+    pub favorite: bool,
+    /// 题干单行摘要；题目记录已丢失时是 `MISSING_STEM`
+    pub stem: String,
+    /// 笔记单行摘要（没有笔记时是空串）
+    pub note: String,
+}
+
+/// 题目记录已丢失时的占位文案（`note` 记录比 `question` 活得久）。
+const MISSING_MODULE: &str = "—";
+const MISSING_STEM: &str = "（题目记录已丢失）";
+/// 数据层给渲染层留的最大字符数：够宽也不至于让一屏 200 行把整段题面搬进内存。
+const TABLE_PREVIEW_CHARS: usize = 120;
+
+/// 笔记与收藏列表（表格屏取数）：[`list_on`] 同一条查询，再补一次模块 / 题干。
+///
+/// 与 `list_flow_on` 的区别只在**怎么补模块**：那边逐行 `question_on`（N 次往返），
+/// 这里一次 `SELECT id, module, stem FROM question WHERE id IN $ids` 拿全，
+/// 因为表格屏一屏就是几十上百行。
+pub async fn table_rows(db: &Db, limit: usize) -> Result<Vec<NoteTableRow>> {
+    let notes = list_on(db.client(), false, limit).await?;
+    if notes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<RecordId> = notes.iter().map(|row| row.question.clone()).collect();
+    let briefs = question_briefs_on(db.client(), &ids).await?;
+    Ok(notes
+        .into_iter()
+        .map(|row| {
+            let brief = briefs.get(&db::rid_key(&row.question));
+            NoteTableRow {
+                module: brief
+                    .map(|brief| brief.module.clone())
+                    .unwrap_or_else(|| MISSING_MODULE.to_string()),
+                favorite: row.favorite,
+                stem: brief
+                    .map(|brief| preview(&crate::render::html_to_text(&brief.stem), TABLE_PREVIEW_CHARS))
+                    .unwrap_or_else(|| MISSING_STEM.to_string()),
+                note: preview(&row.content, TABLE_PREVIEW_CHARS),
+            }
+        })
+        .collect())
+}
+
+/// 题干 / 模块的批量投影（只取列表要用的两列，不搬整条题目）。
+#[derive(Debug, SurrealValue)]
+struct QuestionBrief {
+    id: RecordId,
+    module: String,
+    stem: String,
+}
+
+/// 一次查完的 `rid_key → 投影` 映射；空 id 列表直接返回，不发空查询。
+async fn question_briefs_on(
+    client: &Surreal<Any>,
+    questions: &[RecordId],
+) -> Result<BTreeMap<String, QuestionBrief>> {
+    if questions.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows: Vec<QuestionBrief> = client
+        .query("SELECT id, module, stem FROM question WHERE id IN $ids")
+        .bind(("ids", questions.to_vec()))
+        .await?
+        .take(0)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (db::rid_key(&row.id), row))
+        .collect())
 }
 
 async fn list_flow_on(
@@ -495,6 +579,36 @@ mod tests {
         let favs = list_on(&client, true, 20).await.expect("收藏");
         assert_eq!(favs.len(), 1);
         assert_eq!(favs[0].question, a);
+    }
+
+    #[tokio::test]
+    async fn table_rows_joins_module_and_stem_in_one_query() {
+        let client = mem_client().await;
+        let q = seed_question(&client, "qt").await;
+        toggle_favorite_on(&client, &q, "dev").await.expect("收藏");
+        set_note_on(&client, &q, "dev", "记一笔\n第二行")
+            .await
+            .expect("笔记");
+
+        // 空 id 列表：不发查询，直接空映射（表格屏空表路径）
+        assert!(
+            question_briefs_on(&client, &[])
+                .await
+                .expect("空列表")
+                .is_empty()
+        );
+
+        let db = Db::from_client(client as Surreal<Any>);
+        let rows = table_rows(&db, 20).await.expect("表格取数");
+        assert_eq!(rows.len(), 1, "一条收藏即一行");
+        let row = &rows[0];
+        assert_eq!(row.module, "常识判断", "模块由批量查询补齐");
+        assert!(row.favorite, "收藏位来自 note 记录");
+        assert_eq!(
+            row.stem, "洲际导弹通常指射程大于 8000 公里的导弹。",
+            "题干应去掉 HTML 标签"
+        );
+        assert_eq!(row.note, "记一笔 第二行", "笔记应压成单行");
     }
 
     #[tokio::test]

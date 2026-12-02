@@ -3,8 +3,12 @@
 //! # 设计原则
 //! - **信息优先**：颜色只做层级与状态提示，不刷屏；关掉颜色（`NO_COLOR` / 非终端）
 //!   之后排版依然成立，靠框线与对齐撑住结构。
-//! - **中文对齐**：所有补空格走 [`display_width`]（CJK 占两列），不用 `{:<10}`。
-//! - **零依赖**：颜色是裸 ANSI SGR，终端宽度走 `libc::ioctl`，没有额外 crate。
+//! - **中文对齐**：所有补空格走 [`display_width`]（CJK 占两列，按 grapheme 聚类算，
+//!   emoji 组合序列也算对），不用 `{:<10}`。
+//! - **宽度可显式传入**：`*_at` 系列不碰全局终端宽度，供全屏界面按面板宽度渲染；
+//!   老函数（[`rule`] / [`show_question`] / [`summary_card`]）保留为「按终端宽度」的薄包装。
+//! - **几乎零依赖**：颜色是裸 ANSI SGR，终端宽度走 `libc::ioctl`，宽度计量用 `unicode-width`
+//!   （与 ratatui 同一口径，避免两套宽度算法在宽字符上打架）。
 //!
 //! # 能关掉
 //! `NO_COLOR` 环境变量、`TERM=dumb`、或 stdout 不是终端时自动降级为纯文本；
@@ -15,6 +19,7 @@ use shuati_core::model::Question;
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::OnceLock;
+use unicode_width::UnicodeWidthStr;
 
 // ============================================================
 // 颜色
@@ -168,9 +173,13 @@ pub fn rule_line(left: &str, right: &str, width: usize) -> String {
     format!("{head}{}", "─".repeat(fill))
 }
 
-/// 打一条分隔线（自动按终端宽度）
+/// 打一条分隔线（按终端宽度）
 pub fn rule(out: &mut impl Write, left: &str, right: &str) -> io::Result<()> {
-    let width = terminal_width().min(78);
+    rule_at(out, left, right, terminal_width().min(78))
+}
+
+/// 按**给定宽度**打一条分隔线（全屏界面按面板宽度渲染用，不碰全局终端宽度）。
+pub fn rule_at(out: &mut impl Write, left: &str, right: &str, width: usize) -> io::Result<()> {
     writeln!(out, "{}", paint(Tone::Dim, &rule_line(left, right, width)))
 }
 
@@ -281,13 +290,25 @@ pub fn stem_preview(q: &Question, max_chars: usize) -> String {
 
 /// 题面：分隔线 + 题头（模块 / 题型 / 题号 / 附加信息）+ 题干 + 选项。
 ///
-/// `idx` 从 1 起（无限模式没有总数时 `total` 传 0）。
+/// `idx` 从 1 起（无限模式没有总数时 `total` 传 0）。按终端宽度渲染。
 pub fn show_question(
     out: &mut impl Write,
     idx: usize,
     total: usize,
     q: &Question,
     extra: &str,
+) -> io::Result<()> {
+    show_question_at(out, idx, total, q, extra, terminal_width().min(78))
+}
+
+/// 按**给定宽度**渲染题面（全屏答题页用，不碰全局终端宽度）。
+pub fn show_question_at(
+    out: &mut impl Write,
+    idx: usize,
+    total: usize,
+    q: &Question,
+    extra: &str,
+    width: usize,
 ) -> io::Result<()> {
     let mut left = vec![q.module.clone()];
     if q.has_images() {
@@ -309,7 +330,7 @@ pub fn show_question(
     writeln!(
         out,
         "{}",
-        rule_line(&head_left, &head_right, terminal_width().min(78))
+        rule_line(&head_left, &head_right, width)
     )?;
     writeln!(out, "{} {}", badge(type_label(q), type_tone(q)), paint(Tone::Dim, &q.module))?;
     writeln!(out, "{}", html_to_text(&q.stem))?;
@@ -382,6 +403,28 @@ pub fn summary_card(
     correct: i64,
     elapsed_ms: u64,
 ) -> io::Result<()> {
+    summary_card_at(
+        out,
+        title,
+        total,
+        answered,
+        correct,
+        elapsed_ms,
+        terminal_width().min(78),
+    )
+}
+
+/// 按**给定宽度**渲染回合结束卡片（全屏界面用，不碰全局终端宽度）。
+#[allow(clippy::too_many_arguments)] // 计数 + 用时 + 宽度各自独立，拆结构体只会多一层解包
+pub fn summary_card_at(
+    out: &mut impl Write,
+    title: &str,
+    total: i64,
+    answered: i64,
+    correct: i64,
+    elapsed_ms: u64,
+    width: usize,
+) -> io::Result<()> {
     let acc = pct(correct, answered);
     let ratio = if answered > 0 {
         correct as f64 / answered as f64
@@ -389,7 +432,7 @@ pub fn summary_card(
         0.0
     };
     writeln!(out)?;
-    rule(out, title, &fmt_clock(elapsed_ms / 1000))?;
+    rule_at(out, title, &fmt_clock(elapsed_ms / 1000), width)?;
     writeln!(
         out,
         "  题量 {} · 答 {} · 对 {}",
@@ -436,12 +479,13 @@ pub fn pct(part: i64, total: i64) -> f64 {
     }
 }
 
-/// 终端显示宽度：CJK 与全角符号占 2 列，其余占 1 列。
+/// 终端显示宽度：按 **grapheme 聚类** 量，CJK 与全角符号占 2 列，其余占 1 列。
+///
+/// 走 `unicode-width`（与 ratatui 同一口径）：组合 emoji（👍🏽）与 ZWJ 序列（👨‍👩‍👧）
+/// 按整簇算 2 列，不会像逐 `char` 求和那样算成 4–8 列。
 /// `format!("{:<10}")` 按字符数补空格，中文列会歪，所以表格一律走这个。
 pub fn display_width(s: &str) -> usize {
-    s.chars()
-        .map(|c| if is_wide(c) { 2 } else { 1 })
-        .sum::<usize>()
+    UnicodeWidthStr::width(s)
 }
 
 /// 按显示宽度左对齐补空格
@@ -461,26 +505,6 @@ pub fn pad_display_right(s: &str, width: usize) -> String {
     }
     out.push_str(s);
     out
-}
-
-fn is_wide(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x1100..=0x115F      // 谚文字母
-            | 0x2E80..=0x303E // CJK 部首、注音
-            | 0x3041..=0x33FF // 假名、CJK 兼容
-            | 0x3400..=0x4DBF // CJK 扩展 A
-            | 0x4E00..=0x9FFF // CJK 基本区
-            | 0xA000..=0xA4CF // 彝文
-            | 0xAC00..=0xD7A3 // 谚文音节
-            | 0xF900..=0xFAFF // CJK 兼容表意
-            | 0xFE30..=0xFE6F // CJK 兼容形式
-            | 0xFF00..=0xFF60 // 全角 ASCII
-            | 0xFFE0..=0xFFE6 // 全角符号
-            | 0x1F300..=0x1F64F // 表情
-            | 0x1F900..=0x1F9FF
-            | 0x20000..=0x3FFFD // CJK 扩展 B+
-    )
 }
 
 #[cfg(test)]
@@ -710,5 +734,32 @@ mod tests {
     fn pct_is_zero_safe() {
         assert_eq!(pct(0, 0), 0.0);
         assert!((pct(3, 4) - 75.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn display_width_counts_emoji_clusters_not_code_points() {
+        // 基字符 + 肤色修饰符：整簇 2 列（逐 char 求和会算成 4）
+        assert_eq!(display_width("\u{1F44D}\u{1F3FD}"), 2);
+        // ZWJ 家庭序列：整簇 2 列（逐 char 求和会算成 8）
+        assert_eq!(display_width("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"), 2);
+        // 组合音标不额外占列
+        assert_eq!(display_width("e\u{0301}"), 1);
+    }
+
+    #[test]
+    fn explicit_width_functions_ignore_the_terminal() {
+        // 面板宽度由调用方给，与 SHUATI_WIDTH / ioctl 无关
+        set_color_override(Some(false));
+        let mut buf = Vec::new();
+        rule_at(&mut buf, "面板", "12 行", 40).unwrap();
+        let line = String::from_utf8(buf).unwrap();
+        assert_eq!(display_width(line.trim_end_matches('\n')), 40, "{line}");
+
+        let mut buf = Vec::new();
+        summary_card_at(&mut buf, "本轮结束", 10, 10, 7, 372_000, 50).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let rule_line = text.lines().find(|l| l.contains("本轮结束")).unwrap();
+        assert_eq!(display_width(rule_line), 50, "{rule_line}");
+        set_color_override(None);
     }
 }
