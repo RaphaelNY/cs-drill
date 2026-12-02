@@ -2,6 +2,10 @@ name: release
 
 # 推 v* 标签时构建多平台二进制并上传到对应的 GitHub Release；
 # 也可以在 Actions 页面手动触发，把产物补到已有标签上。
+#
+# 注意：本仓库是 SHA-256 对象格式，actions/checkout 所在的 git 会以 sha1 初始化
+# 再 fetch，直接报 "mismatched algorithms"。因此这里不用 checkout，
+# 改为从 codeload 下载源码包，与 git 对象格式无关。
 
 on:
   push:
@@ -16,13 +20,14 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -36,9 +41,17 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
+      - name: 下载源码包
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          curl -fsSL "https://codeload.github.com/${REPO}/tar.gz/refs/tags/${TAG}" -o src.tar.gz
+          tar -xzf src.tar.gz --strip-components=1
+          rm -f src.tar.gz
+          test -f Cargo.toml
 
       - name: 安装编译 target
         run: rustup target add ${{ matrix.target }}
