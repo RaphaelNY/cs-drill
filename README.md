@@ -7,7 +7,7 @@ Rust 写的命令行程序，数据存在你自己的 SurrealDB 里。题库从 
 - 形态：纯 Rust CLI（`crates/shuati-cli`），无服务端、无前端
 - 数据库：SurrealDB 4.0.x（4.0.1 实测）
 - 许可：[MIT](LICENSE)
-- 当前版本：v1.0.0（schema v4）
+- 当前版本：v1.1.0（schema v4）
 
 ## 特性
 
@@ -28,6 +28,14 @@ Rust 写的命令行程序，数据存在你自己的 SurrealDB 里。题库从 
 - **Rust** stable（`crates/*` 使用 edition 2021）——只有从源码编译才需要
 - **题库数据自备**：本项目不附带任何题目、选项、解析数据，见[免责声明](#免责声明)
 
+## 全屏界面（v1.1.0 起）
+
+直接运行 `shuati`（或 `shuati tui`）进全屏：首页看今日 / 模块 / 本周与可续套卷，`:` 打开命令面板，`p` / `n` / `w` 看套卷 / 笔记 / 错题，`↵` 按选中模块开练。
+
+答题四种模式都在全屏里：练习、复习（`a/h/g/e` 四档反馈）、套卷（`q` 保存并保持可续）、随机（无限模式）。`--plain` 或 `SHUATI_PLAIN=1` 强制回行内 REPL；管道场景永远走行内。
+
+键位：`j/k` 移动 · `↵` 进入 · `esc` 返回 · `?` 帮助 · `q` 退出。
+
 ## 安装
 
 两条路，任选一条。
@@ -45,11 +53,11 @@ Rust 写的命令行程序，数据存在你自己的 SurrealDB 里。题库从 
 分不清架构就 `uname -m`：`arm64` 选 aarch64，`x86_64` 选 x86_64。
 
 ```bash
-# 以 macOS Apple Silicon、v1.0.0 为例（换成你要的版本号）
-curl -LO https://github.com/RaphaelNY/cs-drill/releases/download/v1.0.0/shuati-v1.0.0-aarch64-apple-darwin.tar.gz
-tar -xzf shuati-v1.0.0-aarch64-apple-darwin.tar.gz
+# 以 macOS Apple Silicon、v1.1.0 为例（换成你要的版本号）
+curl -LO https://github.com/RaphaelNY/cs-drill/releases/download/v1.1.0/shuati-v1.1.0-aarch64-apple-darwin.tar.gz
+tar -xzf shuati-v1.1.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
-mv shuati-v1.0.0-aarch64-apple-darwin/shuati ~/.local/bin/
+mv shuati-v1.1.0-aarch64-apple-darwin/shuati ~/.local/bin/
 ```
 
 确认 `~/.local/bin` 在 `PATH` 上，之后任意目录直接 `shuati`。压缩包里只有二进制、README 与 LICENSE。
