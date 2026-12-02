@@ -38,8 +38,10 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+          # Windows 暂不支持：crates/shuati-cli/src/ui.rs 用 libc::ioctl 取终端宽度，
+          # 是 Unix-only 实现。补上 cfg(windows) 分支后可以再加回：
+          # - os: windows-latest
+          #   target: x86_64-pc-windows-msvc
     steps:
       - name: 下载源码包
         shell: bash
