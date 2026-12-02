@@ -6,6 +6,7 @@
 use crate::tui::theme;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 use ratatui::Frame;
@@ -23,19 +24,23 @@ pub enum OutputAction {
 #[derive(Debug, Clone)]
 pub struct OutputPane {
     title: String,
-    lines: Vec<String>,
+    /// 已解析出样式的行（解析不了就当纯文本）
+    lines: Vec<Line<'static>>,
     scroll: usize,
 }
 
 impl OutputPane {
     /// 用一段文本建立面板；空文本给一行「（无输出）」。
     pub fn new(title: impl Into<String>, text: &str) -> Self {
-        let mut lines: Vec<String> = text.lines().map(|line| line.trim_end().to_string()).collect();
-        while lines.last().is_some_and(|line| line.is_empty()) {
+        let mut lines: Vec<Line<'static>> = text
+            .lines()
+            .map(|line| parse_ansi_line(line.trim_end()))
+            .collect();
+        while lines.last().is_some_and(|line| line.spans.iter().all(|span| span.content.is_empty())) {
             lines.pop();
         }
         if lines.is_empty() {
-            lines.push("（无输出）".to_string());
+            lines.push(Line::from("（无输出）"));
         }
         Self {
             title: title.into(),
@@ -116,19 +121,8 @@ impl OutputPane {
         let inner = block.inner(body);
         frame.render_widget(block, body);
 
-        let text: Vec<Line<'static>> = self
-            .lines
-            .iter()
-            .map(|line| {
-                let style = if line.trim_start().starts_with('▎') {
-                    theme::title()
-                } else {
-                    theme::body()
-                };
-                Line::from(Span::styled(line.clone(), style))
-            })
-            .collect();
-        let paragraph = Paragraph::new(text).scroll((self.scroll.min(u16::MAX as usize) as u16, 0));
+        let paragraph = Paragraph::new(self.lines.clone())
+            .scroll((self.scroll.min(u16::MAX as usize) as u16, 0));
         frame.render_widget(paragraph, inner);
 
         frame.render_widget(
@@ -162,6 +156,54 @@ impl OutputPane {
     }
 }
 
+/// 把一行 ANSI 文本解析成带样式的 `Line`。
+///
+/// 只认 `ui.rs` 实际会吐的几个 SGR：`0` 重置、`1` 加粗、`2` 弱化、`22` 取消、
+/// `31–36` 前六色、`39` 默认色。认不出的序列原样丢弃——输出面板宁可素一点，也不能漏出乱码。
+fn parse_ansi_line(line: &str) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut style = Style::default();
+    let mut rest = line;
+    loop {
+        match rest.find('\x1b') {
+            None => {
+                if !rest.is_empty() {
+                    spans.push(Span::styled(rest.to_string(), style));
+                }
+                break;
+            }
+            Some(pos) => {
+                if pos > 0 {
+                    spans.push(Span::styled(rest[..pos].to_string(), style));
+                }
+                let after = &rest[pos..];
+                let Some(end) = after.find('m') else {
+                    break;
+                };
+                let params = after.get(2..end).unwrap_or("");
+                for param in params.split(';') {
+                    match param {
+                        "0" => style = Style::default(),
+                        "1" => style = style.add_modifier(Modifier::BOLD),
+                        "2" => style = style.add_modifier(Modifier::DIM),
+                        "22" => style = style.remove_modifier(Modifier::BOLD | Modifier::DIM),
+                        "31" => style = style.fg(Color::Red),
+                        "32" => style = style.fg(Color::Green),
+                        "33" => style = style.fg(Color::Yellow),
+                        "34" => style = style.fg(Color::Blue),
+                        "35" => style = style.fg(Color::Magenta),
+                        "36" => style = style.fg(Color::Cyan),
+                        "39" => style = style.fg(Color::Reset),
+                        _ => {}
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+        }
+    }
+    Line::from(spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +233,18 @@ mod tests {
         assert_eq!(pane.handle_key(key(KeyCode::Char('G'))), OutputAction::None);
         assert_eq!(pane.scroll(), 2);
         assert_eq!(pane.handle_key(key(KeyCode::Esc)), OutputAction::Close);
+    }
+
+    #[test]
+    fn ansi_colors_and_bold_become_styles() {
+        let pane = OutputPane::new("t", "\x1b[1m标题\x1b[0m 普通 \x1b[32m对\x1b[0m");
+        let line = &pane.lines[0];
+        assert_eq!(line.spans[0].content, "标题");
+        assert!(line.spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(line.spans[2].style.fg, Some(Color::Green));
+        // 转义序列本身不能漏进文本
+        let text: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(!text.contains('\x1b'), "{text:?}");
     }
 
     #[test]

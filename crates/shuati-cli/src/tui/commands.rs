@@ -85,10 +85,8 @@ pub async fn run_line(db: &Db, cfg: &Config, line: &str) -> Result<String> {
     let args: Vec<String> = rest.split_whitespace().map(str::to_string).collect();
 
     let mut buf: Vec<u8> = Vec::new();
-    // 捕获期间关掉 ANSI 着色：面板按纯文本渲染，颜色交给我们自己的样式层。
-    ui::set_color_override(Some(false));
+    // 保留 ANSI：输出面板会把它解析成 ratatui 样式（见 `tui::output::parse_ansi_line`）。
     let result = dispatch(db, cfg, name, &args, &mut buf).await;
-    ui::set_color_override(None);
 
     let mut text = String::from_utf8_lossy(&buf).into_owned();
     if let Err(error) = result {
