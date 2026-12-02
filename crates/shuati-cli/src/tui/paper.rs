@@ -275,6 +275,7 @@ impl PaperDrill {
             state: &self.state,
             favorite: self.favorite,
             grade_prompt: false,
+            show_explanation: true,
             status: &self.status,
         };
         answer::draw(frame, area, &view);

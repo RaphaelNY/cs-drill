@@ -57,6 +57,8 @@ pub struct AnswerView<'a> {
     pub favorite: bool,
     /// 复习模式：判分后等四档反馈（底栏改成 a/h/g/e）
     pub grade_prompt: bool,
+    /// 是否展开解析（`e` 切换；关掉时不画解析面板，题目占满空间）
+    pub show_explanation: bool,
     /// 状态行左侧文本（如「已记录 · SM-2 下次 明天」）
     pub status: &'a str,
 }
@@ -227,7 +229,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, view: &AnswerView<'_>) {
 fn draw_main(frame: &mut Frame, area: Rect, view: &AnswerView<'_>) {
     let judged = matches!(view.state, AnswerState::Judged { .. });
     // 解析只在判分态、且题干真的带解析时才画。
-    let explanation = if judged {
+    let explanation = if judged && view.show_explanation {
         view.question
             .explanation
             .as_deref()
@@ -901,6 +903,7 @@ mod tests {
             state,
             favorite: false,
             grade_prompt: false,
+            show_explanation: true,
             status: "已记录 · SM-2 下次 明天",
         }
     }

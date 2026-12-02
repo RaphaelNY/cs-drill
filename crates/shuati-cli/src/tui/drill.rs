@@ -92,6 +92,8 @@ pub struct Drill {
     awaiting_grade: bool,
     /// 复习：回车接受的建议档位
     suggested: Grade,
+    /// 解析面板是否展开（`e` 切换）
+    show_explanation: bool,
     /// 状态行左侧文本
     status: String,
 }
@@ -136,6 +138,7 @@ impl Drill {
             favorite: false,
             awaiting_grade: false,
             suggested: Grade::Good,
+            show_explanation: true,
             status: String::new(),
         }))
     }
@@ -173,6 +176,7 @@ impl Drill {
             favorite: false,
             awaiting_grade: false,
             suggested: Grade::Good,
+            show_explanation: true,
             status: String::new(),
         }))
     }
@@ -226,6 +230,10 @@ impl Drill {
             },
             KeyCode::Char('s') if matches!(self.state, AnswerState::Asking { .. }) => {
                 DrillAction::Skip
+            }
+            KeyCode::Char('e') if matches!(self.state, AnswerState::Judged { .. }) => {
+                self.show_explanation = !self.show_explanation;
+                DrillAction::None
             }
             KeyCode::Char('f') => DrillAction::Favorite,
             KeyCode::Char(ch) if ch.is_ascii_alphabetic() => {
@@ -494,6 +502,7 @@ impl Drill {
                     state: &self.state,
                     favorite: self.favorite,
                     grade_prompt: self.awaiting_grade,
+                    show_explanation: self.show_explanation,
                     status: &self.status,
                 };
                 answer::draw(frame, area, &view);

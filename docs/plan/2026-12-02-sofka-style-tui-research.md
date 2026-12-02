@@ -408,3 +408,18 @@ S0 实际范围（比 §7 收敛了一处）：宽度显式化（`rule_at` / `sh
 - 解析展开键 `e` 仍未绑定：解析面板常显并裁剪，等需要长解析滚动时再加。
 - 命令输出面板是纯文本（捕获时关掉 ANSI），未做 SGR → 样式解析。
 - 表格屏仍无 `enter` 动作（开卷/进题要等 S3 后的导航层统一设计）。
+
+---
+
+## 17. 收口（2026-12-02）
+
+**线上库清理**：本轮真机冒烟写入的 6 条 `practice_session`、5 条 `attempt`、3 条新建 `review_item`、1 条收藏已按 id 精确删除；被冒烟改过的一条既有 `review_item` 已回滚为「learning / 到期 / ease 2.5 / repetitions 0 / wrong_count 1」。清理前的原始行备份在 `/tmp/shuati-cleanup-backup.json`。
+
+**解析展开**：答题屏加 `e` 切换解析面板（`AnswerView.show_explanation`），drill 判分态生效。
+
+**提交**：`6963c33 feat(tui): 全屏界面 S0–S3——首页、命令面板、表格屏、四种答题模式`。
+
+**仍未做（明确记录，不假装完成）**
+- 命令输出面板是纯文本：捕获时关掉 ANSI，没有做 SGR → `ratatui::Text` 的样式解析。
+- 表格屏没有 `enter` 动作：套卷开卷要在表格里回车进 paper 屏，笔记/错题要进详情。
+- 发布材料（README 的 TUI 章节、新截图、版本号）未动——等用户明确要求。
