@@ -24,27 +24,69 @@ Rust 写的命令行程序，数据存在你自己的 SurrealDB 里。题库从 
 
 ## 环境要求
 
-- **Rust** stable（`crates/*` 使用 edition 2021）
-- **SurrealDB** 4.0.x（`surreal` 二进制，`surrealkv` 存储）
+- **SurrealDB** 4.0.x（`surreal` 二进制，`surrealkv` 存储）——两种安装方式都需要
+- **Rust** stable（`crates/*` 使用 edition 2021）——只有从源码编译才需要
 - **题库数据自备**：本项目不附带任何题目、选项、解析数据，见[免责声明](#免责声明)
+
+## 安装
+
+两条路，任选一条。
+
+### 方式一：预编译二进制（不需要 Rust）
+
+到 [Releases](https://github.com/RaphaelNY/cs-drill/releases) 下载对应平台的压缩包：
+
+| 平台 | 资产 |
+|---|---|
+| macOS（Apple Silicon，M1 及以后） | `shuati-v<版本>-aarch64-apple-darwin.tar.gz` |
+| macOS（Intel） | `shuati-v<版本>-x86_64-apple-darwin.tar.gz` |
+| Linux（x86_64） | `shuati-v<版本>-x86_64-unknown-linux-gnu.tar.gz` |
+
+分不清架构就 `uname -m`：`arm64` 选 aarch64，`x86_64` 选 x86_64。
+
+```bash
+# 以 macOS Apple Silicon、v1.0.0 为例（换成你要的版本号）
+curl -LO https://github.com/RaphaelNY/cs-drill/releases/download/v1.0.0/shuati-v1.0.0-aarch64-apple-darwin.tar.gz
+tar -xzf shuati-v1.0.0-aarch64-apple-darwin.tar.gz
+mkdir -p ~/.local/bin
+mv shuati-v1.0.0-aarch64-apple-darwin/shuati ~/.local/bin/
+```
+
+确认 `~/.local/bin` 在 `PATH` 上，之后任意目录直接 `shuati`。压缩包里只有二进制、README 与 LICENSE。
+
+> **macOS 首次运行会被 Gatekeeper 拦下**——产物未签名、未公证。放行一次即可：
+> `xattr -d com.apple.quarantine ~/.local/bin/shuati`
+
+### 方式二：从源码编译
+
+```bash
+git clone https://github.com/RaphaelNY/cs-drill.git
+cd cs-drill
+
+# 装进 ~/.cargo/bin/shuati
+cargo install --path crates/shuati-cli --locked
+
+# 或者只构建、不安装
+cargo build --release -p shuati-cli --locked
+./target/release/shuati
+```
+
+`cargo install` 会覆盖旧二进制并更新 `cargo install --list` 里的版本号；卸载用 `cargo uninstall shuati-cli`，不碰数据库。
 
 ## 快速开始
 
 ```bash
-# 1. 安装 CLI（装到 ~/.cargo/bin/shuati）
-cargo install --path crates/shuati-cli --locked
-
-# 2. 建库：起 SurrealDB、应用迁移、导入题库
+# 1. 建库：起 SurrealDB、应用迁移、导入题库
 #    完整步骤见 docs/SETUP.md
 
-# 3. 注册账号（首次运行会直接进引导；已有账号用 login）
+# 2. 注册账号（首次运行会直接进登录引导；已有账号用 login）
 shuati register
 
-# 4. 看一眼题库与今天的状态
+# 3. 看一眼题库与今天的状态
 shuati stats
 ```
 
-不想安装也可以直接跑：
+还没安装、只是想跑一下：
 
 ```bash
 cargo run -p shuati-cli -- stats
@@ -140,6 +182,7 @@ cargo run -p importer -- --help # 题库导入（Markdown → 本地嵌入库）
 - 含图题在终端只显示 `[图: images/...]` 路径，不渲染图片。
 - 题库导入器写的是**本地嵌入库**（`surrealkv`），不是远端地址；跨机器分发题库需自行 export / import。
 - 桌面壳（Tauri + Svelte）是脚手架状态，不参与一期构建。
+- **Windows 暂无预编译产物**：终端宽度实现依赖 `libc::ioctl`，需要补 `cfg(windows)` 分支后才能构建。
 
 ## 贡献
 
