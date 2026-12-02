@@ -189,6 +189,7 @@ enum Next {
     RandomSkip,
     RandomFavorite,
     RandomQuit,
+    TableOpen,
 }
 
 async fn handle_key(
@@ -219,6 +220,7 @@ async fn handle_key(
                 Overlay::Table(table) => match table.handle_key(key) {
                     TableAction::None => Next::Idle,
                     TableAction::Close => Next::CloseOverlay,
+                    TableAction::Open => Next::TableOpen,
                 },
                 Overlay::Random(random) => match random.handle_key(key) {
                     RandomAction::None => Next::Idle,
@@ -286,6 +288,35 @@ async fn handle_key(
                     drill.apply_grade(db, &cfg.device_id, grade).await?;
                 }
                 app.mark();
+            }
+            Next::TableOpen => {
+                // 先把要用的行数据取成自有值，再动 overlay（借用先结束）。
+                let opened = match app.overlay.as_ref() {
+                    Some(Overlay::Table(table)) => table.selected_row().map(|row| {
+                        (
+                            table.kind(),
+                            table
+                                .header()
+                                .iter()
+                                .zip(row.iter())
+                                .map(|(col, cell)| format!("{col}: {cell}"))
+                                .collect::<Vec<_>>(),
+                            row.first().cloned().unwrap_or_default(),
+                        )
+                    }),
+                    _ => None,
+                };
+                if let Some((kind, lines, first)) = opened {
+                    if kind == Kind::Papers {
+                        app.overlay = None;
+                        start_paper(terminal, app, db, cfg, PaperStart::New(first)).await?;
+                    } else {
+                        let title = format!("详情 · {}", kind.title());
+                        let text = lines.join("\n");
+                        app.overlay = Some(Overlay::Output(OutputPane::new(title, &text)));
+                        app.mark();
+                    }
+                }
             }
             Next::RandomSubmit => {
                 if let Some(Overlay::Random(random)) = app.overlay.as_mut() {

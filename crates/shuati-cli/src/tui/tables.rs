@@ -95,6 +95,8 @@ pub enum TableAction {
     None,
     /// 退回首页。
     Close,
+    /// 打开选中行（套卷=开卷；其余=看详情）。
+    Open,
 }
 
 // ============================================================
@@ -259,10 +261,36 @@ impl Tables {
         }
     }
 
+    /// 这张表是哪一类。
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// 表头（列名）。列名按类型固定，与 `draw` 里用的同一套文案。
+    pub fn header(&self) -> Vec<&'static str> {
+        match self.kind {
+            Kind::Papers => vec!["序号", "年份", "地区", "题量", "建议分钟", "标题"],
+            Kind::Notes => vec!["模块", "收藏", "题干", "笔记"],
+            Kind::Wrong => vec!["模块", "题干", "错次", "下次到期"],
+        }
+    }
+
+    /// 选中行的单元格。
+    pub fn selected_row(&self) -> Option<&[String]> {
+        self.rows.get(self.selected).map(Vec::as_slice)
+    }
+
     /// 处理一次按键：`j/k`（含上下箭头）移动，`esc`/`q` 关闭。
     pub fn handle_key(&mut self, key: KeyEvent) -> TableAction {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => TableAction::Close,
+            KeyCode::Enter => {
+                if self.selected().is_some() {
+                    TableAction::Open
+                } else {
+                    TableAction::None
+                }
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.move_selection(1);
                 TableAction::None
@@ -847,9 +875,12 @@ mod tests {
         let mut app = papers();
         assert_eq!(app.handle_key(key(KeyCode::Esc)), TableAction::Close);
         assert_eq!(app.handle_key(key(KeyCode::Char('q'))), TableAction::Close);
-        // 其它键什么都不做
+        // 其它键什么都不做；回车是「打开选中行」
         assert_eq!(app.handle_key(key(KeyCode::Char('r'))), TableAction::None);
-        assert_eq!(app.handle_key(key(KeyCode::Enter)), TableAction::None);
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), TableAction::Open);
+        // 空表回车不产生动作
+        let mut empty = Tables::new(Kind::Notes, Vec::new());
+        assert_eq!(empty.handle_key(key(KeyCode::Enter)), TableAction::None);
     }
 
     #[test]
